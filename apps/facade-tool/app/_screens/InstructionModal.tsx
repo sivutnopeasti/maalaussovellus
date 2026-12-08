@@ -46,7 +46,7 @@ export default function InstructionModal({ kind, onContinue, autoMode }: Props) 
 
         <h2 className="mt-3 text-2xl font-bold text-white leading-tight">
           {isReference
-            ? "Anna yksi tunnettu leveys"
+            ? "Anna yksi mitattu pituus"
             : autoMode
               ? "Rajaa tämän seinän nurkat"
               : "Rajaa maalattava alue"}
@@ -55,10 +55,11 @@ export default function InstructionModal({ kind, onContinue, autoMode }: Props) 
         <p className="mt-1.5 text-sm text-blue-100/90 leading-relaxed">
           {isReference ? (
             <>
-              <strong>Napauta oven tai ikkunan sisään</strong> — vaakaviiva
-              syntyy automaattisesti. Syötä sitten aukon leveys metreissä (esim.
-              ovi 0,9 m). Jos tunnistus epäonnistuu, käytä kahta napautusta
-              (alku → loppu).
+              Mittaa <strong>seinän pituus mittanauhalla</strong> sokkelin
+              vierestä nurkasta nurkkaan. Napauta kuvasta seinän alareunan
+              vasen ja oikea nurkka ja syötä mitattu pituus. Mittakaava on
+              koko laskennan perusta, joten <strong>älä arvaa</strong> — 5 cm
+              virhe oven leveydessä tekee yli 10 % virheen pinta-alaan.
             </>
           ) : autoMode ? (
             <>
@@ -69,9 +70,9 @@ export default function InstructionModal({ kind, onContinue, autoMode }: Props) 
             </>
           ) : (
             <>
-              Klikkaa talon <strong>ulkonurkat</strong> missä tahansa järjestyksessä
-              — vähintään kolme pistettä. Sovellus kiinnittyy tunnistettuun reunaan
-              ja valitsee ulomman nurkan (esim. laudan ulkoreuna).
+              Klikkaa seinän <strong>ulkonurkat</strong> missä tahansa järjestyksessä
+              — vähintään kolme pistettä. Rajaa koko seinä ikkunoineen:{" "}
+              <strong>ikkunat ja ovet tunnistetaan ja vähennetään automaattisesti</strong>.
             </>
           )}
         </p>
@@ -88,8 +89,9 @@ export default function InstructionModal({ kind, onContinue, autoMode }: Props) 
             {isReference ? (
               <>
                 <strong>Pinch-zoom</strong> tai +/- -napit tarkentavat.{" "}
-                <strong>Aloita alusta</strong> kumoaa valinnan. Viiva pysyy aina
-                vaakasuorana.
+                Vastakkaiset seinät ovat yleensä yhtä pitkiä — aiemmin syötetyt
+                mitat tarjotaan valmiiksi. Jos alareuna ei näy, valitse{" "}
+                <strong>Korkeus</strong> ja käytä mitattua pystymittaa.
               </>
             ) : (
               <>
@@ -164,14 +166,14 @@ function HouseSilhouette() {
   );
 }
 
-/** One-tap inside opening → auto horizontal span → enter meters. */
+/** Tap both base corners → enter the tape-measured wall length. */
 function ReferenceAnim() {
   return (
     <svg
       viewBox="0 0 240 200"
       className="w-full h-full"
       role="img"
-      aria-label="Animaatio: napauta aukon sisään, viiva syntyy automaattisesti"
+      aria-label="Animaatio: merkitse seinän alareuna nurkasta nurkkaan"
     >
       <HouseSilhouette />
 
@@ -182,69 +184,54 @@ function ReferenceAnim() {
       <line x1="200" y1="80" x2="200" y2="180" stroke="#94a3b8" strokeWidth="1" opacity="0.5" />
 
       <g style={{ animation: "pulse-soft 4s ease-in-out infinite" }}>
-        {/* Blue translucent opening band */}
-        <rect
-          x="105"
-          y="108"
-          width="30"
-          height="44"
-          fill="rgba(59, 130, 246, 0.28)"
-          rx="2"
-          style={{
-            opacity: 0,
-            animation: "fade-label 4s ease-out infinite both",
-            animationDelay: "1.2s",
-          }}
-        />
-
-        {/* Auto reference line across door */}
+        {/* Reference line along the wall's base, corner to corner */}
         <line
-          x1="105"
-          y1="130"
-          x2="135"
-          y2="130"
+          x1="40"
+          y1="178"
+          x2="200"
+          y2="178"
           stroke="#2563eb"
           strokeWidth="3"
           strokeLinecap="round"
-          strokeDasharray="40"
-          strokeDashoffset="40"
+          strokeDasharray="160"
+          strokeDashoffset="160"
           style={{
-            ["--len" as unknown as keyof React.CSSProperties]: "40",
+            ["--len" as unknown as keyof React.CSSProperties]: "160",
             animation: "draw-line 4s ease-in-out infinite both",
             animationDelay: "0.9s",
           } as React.CSSProperties}
         />
 
-        {/* Tap indicator inside door */}
+        {/* Tap indicator at the left base corner */}
         <circle
-          cx="120"
-          cy="145"
+          cx="40"
+          cy="178"
           r="7"
           fill="#2563eb"
           stroke="white"
           strokeWidth="2"
           style={{
-            transformOrigin: "120px 145px",
+            transformOrigin: "40px 178px",
             animation: "tap-pulse 4s ease-out infinite both",
           }}
         />
 
         {/* Endpoint ticks */}
-        <line x1="105" y1="122" x2="105" y2="138" stroke="#2563eb" strokeWidth="2" strokeLinecap="round"
+        <line x1="40" y1="170" x2="40" y2="186" stroke="#2563eb" strokeWidth="2" strokeLinecap="round"
           style={{ opacity: 0, animation: "fade-label 4s ease-out infinite both", animationDelay: "1.1s" }} />
-        <line x1="135" y1="122" x2="135" y2="138" stroke="#2563eb" strokeWidth="2" strokeLinecap="round"
+        <line x1="200" y1="170" x2="200" y2="186" stroke="#2563eb" strokeWidth="2" strokeLinecap="round"
           style={{ opacity: 0, animation: "fade-label 4s ease-out infinite both", animationDelay: "1.1s" }} />
 
         <g style={{ animation: "fade-label 4s ease-out infinite both", animationDelay: "1.6s" }}>
-          <rect x="98" y="98" width="44" height="16" rx="4" fill="white" stroke="#2563eb" strokeWidth="1.5" />
-          <text x="120" y="110" textAnchor="middle" fontSize="11" fontWeight="700" fill="#1d4ed8">
-            0,9 m
+          <rect x="92" y="156" width="56" height="16" rx="4" fill="white" stroke="#2563eb" strokeWidth="1.5" />
+          <text x="120" y="168" textAnchor="middle" fontSize="11" fontWeight="700" fill="#1d4ed8">
+            9,85 m
           </text>
         </g>
       </g>
 
       <text x="120" y="195" textAnchor="middle" fontSize="10" fill="#cbd5e1" fontWeight="500">
-        Napauta aukon sisään → syötä leveys
+        Nurkka → nurkka → mitattu pituus
       </text>
     </svg>
   );

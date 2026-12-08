@@ -28,6 +28,12 @@ interface Props {
    */
   autoWallHeightM?: number;
   /**
+   * Perspective-correct real length (m) of an image segment on the wall
+   * plane. When provided it is used for the edge labels instead of the
+   * flat pixels-per-metre scale.
+   */
+  segmentLengthM?: (a: Point, b: Point) => number | null;
+  /**
    * URL of the M-LSD line map (white lines on black background). When
    * provided, clicks are snapped to the nearest detected structural line
    * within ~5% of the image diagonal — making polygon corner placement
@@ -68,6 +74,7 @@ export default function PolygonSelect({
   onPolygonSet,
   reference,
   autoWallHeightM,
+  segmentLengthM,
   mlsdMapUrl,
   showMlsdDebug = false,
 }: Props) {
@@ -213,13 +220,14 @@ export default function PolygonSelect({
 
   const getSegmentLength = useCallback(
     (a: Point, b: Point): number | null => {
+      if (segmentLengthM) return segmentLengthM(a, b);
       if (effectivePpm === null) return null;
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const pixLen = Math.sqrt(dx * dx + dy * dy);
       return pixLen / effectivePpm;
     },
-    [effectivePpm],
+    [effectivePpm, segmentLengthM],
   );
 
   /** Pure draw function — draws polygon points, edges and labels onto
@@ -257,7 +265,7 @@ export default function PolygonSelect({
       ctx.stroke();
     }
 
-    if (points.length >= 2 && effectivePpm !== null) {
+    if (points.length >= 2 && (effectivePpm !== null || segmentLengthM)) {
       const closed = points.length >= 3;
       const segCount = closed ? points.length : points.length - 1;
       const fontSize = viewport.strokeWidth(
@@ -431,7 +439,7 @@ export default function PolygonSelect({
       }
       ctx.restore();
     }
-  }, [points, scale, phase, effectivePpm, getSegmentLength, snapHint, hoverSnap, viewport, draggingIdx, hoverIdx]);
+  }, [points, scale, phase, effectivePpm, segmentLengthM, getSegmentLength, snapHint, hoverSnap, viewport, draggingIdx, hoverIdx]);
 
   const redraw = useCallback(() => {
     const canvas = canvasRef.current;

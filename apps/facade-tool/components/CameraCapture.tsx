@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, useCallback, useSyncExternalStore } from "react";
 import { Camera, X, Loader2, AlertCircle } from "lucide-react";
 import type { CaptureTilt } from "@/lib/types";
+import { cameraPitchDegFromOrientation } from "@/lib/facadeGeometry";
 import {
   subscribeOrientation,
   getOrientationStoreVersion,
@@ -254,7 +255,7 @@ export default function CameraCapture({
         ? {
             beta: bNow,
             gamma: gNow ?? 0,
-            cameraTiltDeg: 90 - bNow,
+            cameraTiltDeg: cameraPitchDegFromOrientation(bNow, gNow ?? 0),
           }
         : null;
     onCapture(file, dataUrl, tilt);

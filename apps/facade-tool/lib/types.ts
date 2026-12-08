@@ -18,15 +18,14 @@ export interface ReferenceData {
   angleDeg: number;
 }
 
-export type MaskCategory = "wall" | "opening" | "ignored";
-
-export interface MaskResult {
-  index: number;
+/** One detected opening (window, door…) as a raster mask from SAM 3. */
+export interface OpeningMask {
+  /** Mask image URL (white object on black, or alpha). */
   url: string;
-  width: number;
-  height: number;
-  category: MaskCategory;
-  pixelCount?: number;
+  /** Text prompt that found it, e.g. "window". */
+  label: string;
+  /** Model confidence 0–1, when available. */
+  score?: number;
 }
 
 /** Polygon drawn by user outlining the exact facade area to measure. */
@@ -41,7 +40,10 @@ export interface CaptureTilt {
   beta: number;
   /** Roll (sideways tilt). 0° = horizon level. */
   gamma: number;
-  /** Effective camera tilt β relative to "phone vertical" — derived as (90 − beta). Positive = tilted up. */
+  /** Camera pitch above the horizon (°), positive = tilted up. Derived
+   *  from beta/gamma with `cameraPitchDegFromOrientation` (works in
+   *  portrait and landscape). Records saved before Dec 2026 used
+   *  90 − beta here, which had the opposite sign. */
   cameraTiltDeg: number;
 }
 

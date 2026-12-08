@@ -1,13 +1,17 @@
 "use client";
 
-import { Camera, Check, Plus, Sparkles } from "lucide-react";
+import { Camera, Check, Plus } from "lucide-react";
 import type { FacadeProject } from "@/lib/wallHeight";
 import { projectTotalM2 } from "@/lib/wallHeight";
 
 interface Props {
   project: FacadeProject;
-  /** Wall height carried into the next photo (null = manual ref needed). */
-  storedWallHeightM: number | null;
+  /** Photo of the last wall with the outline and subtracted openings. */
+  previewDataUrl: string | null;
+  /** False when window/door detection failed or timed out. */
+  openingsDetectionOk: boolean;
+  /** Override: subtract (false) or ignore (true) the detected openings. */
+  onToggleOpenings: (ignored: boolean) => void;
   onNextWall: () => void;
   onFinish: () => void;
 }
@@ -21,7 +25,9 @@ interface Props {
  */
 export default function BetweenWallsScreen({
   project,
-  storedWallHeightM,
+  previewDataUrl,
+  openingsDetectionOk,
+  onToggleOpenings,
   onNextWall,
   onFinish,
 }: Props) {
@@ -53,7 +59,43 @@ export default function BetweenWallsScreen({
         <p className="text-3xl font-extrabold text-emerald-600 mt-1 font-mono">
           {last?.areaM2.toFixed(1)} m²
         </p>
+        {last?.grossM2 !== undefined && (
+          <p className="mt-0.5 text-xs text-slate-600">
+            Brutto {last.grossM2.toFixed(1)} m²
+            {last.openingsIgnored
+              ? " — aukkoja ei vähennetty"
+              : ` − ikkunat ja ovet ${(last.openingsM2 ?? 0).toFixed(1)} m² (${last.openingCount ?? 0} kpl)`}
+          </p>
+        )}
       </div>
+
+      {previewDataUrl && (
+        <div className="px-5 mt-3 shrink-0">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={previewDataUrl}
+            alt="Mitattu seinä: sininen rajaus, punaisella vähennetyt aukot"
+            className="mx-auto max-h-[22dvh] rounded-xl border border-slate-200 shadow-sm"
+          />
+          <div className="mt-1.5 flex items-center justify-center gap-3 text-[11px] text-slate-600">
+            <span>Punainen = vähennetty aukko</span>
+            {last?.grossM2 !== undefined && (last.openingCount ?? 0) > 0 && (
+              <button
+                type="button"
+                onClick={() => onToggleOpenings(!last.openingsIgnored)}
+                className="underline text-blue-700 font-semibold"
+              >
+                {last.openingsIgnored ? "Vähennä aukot" : "Aukot väärin? Älä vähennä"}
+              </button>
+            )}
+          </div>
+          {!openingsDetectionOk && (
+            <p className="mt-1 text-center text-[11px] text-amber-700">
+              Ikkunoiden tunnistus ei onnistunut — tulos voi sisältää aukkoja.
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Middle: wall list (scrolls internally if it overflows) */}
       <div className="flex-1 min-h-0 px-5 mt-4 overflow-hidden flex flex-col">
@@ -85,24 +127,6 @@ export default function BetweenWallsScreen({
             </span>
           </div>
         </div>
-
-        {/* Auto-reference hint */}
-        {storedWallHeightM ? (
-          <div className="mt-3 flex items-start gap-2 px-3 py-2 rounded-xl bg-emerald-100/60 border border-emerald-200 text-xs text-emerald-800">
-            <Sparkles className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
-            <span>
-              Seuraava kuva: <strong>ei referenssimittaa</strong> — nurkkakorkeus{" "}
-              <strong className="font-mono">
-                {storedWallHeightM.toFixed(2)} m
-              </strong>{" "}
-              lasketaan automaattisesti polygonin pystyreunasta.
-            </span>
-          </div>
-        ) : (
-          <div className="mt-3 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800">
-            Seuraavaan seinään tarvitaan oma referenssimitta.
-          </div>
-        )}
 
         {/* Symmetry preview */}
         {wallCount < 4 && (

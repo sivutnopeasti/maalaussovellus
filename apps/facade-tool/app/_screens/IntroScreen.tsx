@@ -94,13 +94,13 @@ export default function IntroScreen({
           />
           <Step
             n={2}
-            title="Referenssimitta (vain 1. seinä)"
-            body="Napauta oven tai ikkunan reunaan — viiva syntyy automaattisesti. Syötä aukon leveys (esim. ovi = 0,9 m). Seuraavilla seinillä mittakaava siirtyy automaattisesti."
+            title="Mitattu pituus"
+            body="Mittaa seinän pituus mittanauhalla sokkelin vierestä. Merkitse kuvasta alareunan nurkat ja syötä mitta. Vastakkaiset seinät ovat yleensä yhtä pitkiä, joten sama mitta tarjotaan valmiiksi."
           />
           <Step
             n={3}
             title="Rajaa maalattava alue"
-            body="Napauta seinän nurkat — sovellus kiinnittyy reunoihin automaattisesti. Vähennä ikkunat ja ovet tarvittaessa. Neliöt lasketaan heti."
+            body="Napauta seinän nurkat — sovellus kiinnittyy reunoihin automaattisesti. Ikkunat ja ovet tunnistetaan ja vähennetään automaattisesti."
           />
         </ol>
       </div>

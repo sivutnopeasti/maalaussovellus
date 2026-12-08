@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { ArrowLeft, Check, HelpCircle } from "lucide-react";
 
@@ -9,25 +9,22 @@ import PolygonSelect from "@/components/PolygonSelect";
 import type {
   AnalysisSession,
   CaptureTilt,
+  OpeningMask,
+  Point,
   PolygonData,
   ReferenceData,
 } from "@/lib/types";
-import {
-  calculatePolygonMeasurement,
-  type PreciseMeasurementResult,
-} from "@/lib/measure";
+import { buildPlane, calculatePolygonMeasurement } from "@/lib/measure";
+import { segmentLengthOnPlane } from "@/lib/facadeGeometry";
 import {
   addMeasurement,
   clearProject,
   clearStoredWallHeight,
-  estimateWallHeightM,
-  findReferenceVerticalEdge,
   getProject,
-  getStoredWallHeight,
-  storeWallHeight,
+  setLastOpeningsIgnored,
   type FacadeProject,
 } from "@/lib/wallHeight";
-import { getStoredFocalRatio } from "@/lib/phoneModels";
+import { getStoredF35mm } from "@/lib/phoneModels";
 import IntroScreen from "../_screens/IntroScreen";
 import InstructionModal from "../_screens/InstructionModal";
 import AnalysingScreen from "../_screens/AnalysingScreen";
@@ -45,9 +42,11 @@ const CameraCapture = dynamic(() => import("@/components/CameraCapture"), {
  *   intro → camera → ref-intro → ref-draw → poly-intro → poly-draw →
  *   analysing → between (or final)
  *
- * For walls 2+ a stored corner height auto-references the photo so the
- * `ref-intro` and `ref-draw` steps are skipped. Every step is locked to
- * the viewport (no scrolling) except the final summary.
+ * Every wall gets its own tape-measured reference (no chaining from wall
+ * 1 — errors used to compound). Previously entered lengths are offered as
+ * one-tap chips, since opposite walls are normally equally long. Windows
+ * and doors are detected with SAM 3 and subtracted automatically. Every
+ * step is locked to the viewport (no scrolling) except the final summary.
  */
 type Step =
   | "intro"
@@ -64,15 +63,23 @@ const ANALYSING_MESSAGES: Record<string, string> = {
   upload: "Ladataan kuvaa pilveen...",
   lines: "Tunnistetaan rakenteen reunoja...",
   measure: "Lasketaan pinta-alaa...",
+  openings: "Tunnistetaan ikkunoita ja ovia...",
 };
+
+/** How long the analysis waits for window/door detection before giving up
+ *  and reporting the gross area only. */
+const OPENINGS_TIMEOUT_MS = 30_000;
+
+type OpeningsResult = { openings: OpeningMask[]; ok: boolean };
 
 export default function HomePage() {
   const [step, setStep] = useState<Step>("intro");
   const [project, setProject] = useState<FacadeProject | null>(null);
-  const [storedWallHeightM, setStoredWallHeightM] = useState<number | null>(null);
-  /** Latest fully-validated wall height — survives across photos in case
-   *  localStorage is blocked (e.g. iOS Safari private mode). */
-  const wallHeightRef = useRef<number | null>(null);
+  /** In-flight SAM 3 window/door detection for the current photo. */
+  const openingsPromiseRef = useRef<Promise<OpeningsResult> | null>(null);
+  /** Preview of the last measured wall (polygon + subtracted openings). */
+  const [lastPreview, setLastPreview] = useState<string | null>(null);
+  const [lastOpeningsDetected, setLastOpeningsDetected] = useState(true);
 
   // ── Current photo state ───────────────────────────────────────────────────
   const [imageFile, setImageFile] = useState<File | null>(null);
@@ -96,15 +103,11 @@ export default function HomePage() {
    *  does — by tapping the continue button. */
   const [showHelp, setShowHelp] = useState(false);
 
-  // ── Mount: restore project + stored wall height ───────────────────────────
+  // ── Mount: restore project ────────────────────────────────────────────────
   useEffect(() => {
-    const proj = getProject();
-    setProject(proj);
-    const wh = getStoredWallHeight();
-    if (wh) {
-      setStoredWallHeightM(wh.valueM);
-      wallHeightRef.current = wh.valueM;
-    }
+    setProject(getProject());
+    // Legacy: wall height used to be chained between photos. Drop it.
+    clearStoredWallHeight();
   }, []);
 
   // Auto-close any help modal whenever the step changes.
@@ -124,6 +127,7 @@ export default function HomePage() {
     setReference(null);
     setPolygon(null);
     setError(null);
+    openingsPromiseRef.current = null;
   }, []);
 
   /** Upload to Supabase Storage + request MLSD in the background. */
@@ -147,6 +151,9 @@ export default function HomePage() {
       };
       setUploadedImageUrl(storageUrl ?? url);
       if (path) setUploadedStoragePath(path);
+      // Window/door detection runs in parallel with the line map; the
+      // analysis step awaits it.
+      openingsPromiseRef.current = detectOpenings(url);
       try {
         const r = await fetch("/api/lines", {
           method: "POST",
@@ -169,7 +176,6 @@ export default function HomePage() {
 
   const wallCount = project?.measurements.length ?? 0;
   const wallIndex = wallCount + 1;
-  const autoMode = storedWallHeightM !== null && storedWallHeightM > 0;
   // ── 1. Intro → open camera ────────────────────────────────────────────────
   const handleOpenCamera = useCallback(() => {
     resetCurrentPhoto();
@@ -180,8 +186,7 @@ export default function HomePage() {
     clearProject();
     clearStoredWallHeight();
     setProject(null);
-    setStoredWallHeightM(null);
-    wallHeightRef.current = null;
+    setLastPreview(null);
     resetCurrentPhoto();
     setStep("intro");
   }, [resetCurrentPhoto]);
@@ -196,25 +201,14 @@ export default function HomePage() {
       const img = new Image();
       img.onload = () => {
         setImageDims({ w: img.width, h: img.height });
-        const fromStorage = getStoredWallHeight()?.valueM;
-        const wh =
-          wallHeightRef.current ??
-          storedWallHeightM ??
-          (fromStorage && fromStorage > 0 ? fromStorage : null);
-        if (wh && wh > 0) {
-          // Keep ref in sync so analyse sees the same height even if state lagged.
-          wallHeightRef.current = wallHeightRef.current ?? wh;
-          // Auto-mode: skip the reference step entirely
-          setStep("poly-intro");
-        } else {
-          setStep("ref-intro");
-        }
-        // Warm up hosted image + MLSD while the user reads intro instructions.
+        setStep("ref-intro");
+        // Warm up hosted image + MLSD + opening detection while the user
+        // reads the instructions.
         void runUploadAndMlsdForFile(file);
       };
       img.src = dataUrl;
     },
-    [storedWallHeightM, runUploadAndMlsdForFile],
+    [runUploadAndMlsdForFile],
   );
 
   const handleCancelCamera = useCallback(() => {
@@ -239,10 +233,9 @@ export default function HomePage() {
     if (!imageFile) return;
     setStep("poly-draw");
 
-    // Upload + MLSD run in the background while the user is placing
-    // their first corner. By the time they finish drawing (typically
-    // 20-30 s), both should be ready.
-    if (!uploadedImageUrl && imageFile) {
+    // Upload + MLSD normally started right after capture; retry here if
+    // that failed.
+    if (!uploadedImageUrl && !openingsPromiseRef.current && imageFile) {
       void runUploadAndMlsdForFile(imageFile);
     }
   }, [imageFile, uploadedImageUrl, runUploadAndMlsdForFile]);
@@ -273,81 +266,58 @@ export default function HomePage() {
           };
           imgUrl = payload.storageUrl ?? payload.url;
           storagePath = payload.path ?? null;
+          if (!openingsPromiseRef.current && payload.url) {
+            openingsPromiseRef.current = detectOpenings(payload.url);
+          }
           setUploadedImageUrl(imgUrl);
           setUploadedStoragePath(storagePath);
         }
 
-        // Resolve the reference data
-        const wh = wallHeightRef.current ?? storedWallHeightM;
-        let activeReference: ReferenceData;
-        if ((!reference || reference.pixelsPerMeter <= 0) && wh && wh > 0) {
-          const edge = findReferenceVerticalEdge(data.points);
-          if (!edge) {
-            throw new Error(
-              "Polygonissa ei ole pystysuoraa nurkkaa josta mittakaava saataisiin. Piirrä polygoni siten että ainakin yksi pystysuora reuna on mukana.",
-            );
-          }
-          activeReference = {
-            point1: edge.p1,
-            point2: edge.p2,
-            meters: wh,
-            pixelDistance: edge.pixelLength,
-            pixelsPerMeter: edge.pixelLength / wh,
-            angleDeg: 90,
-          };
-        } else if (reference && reference.pixelsPerMeter > 0) {
-          activeReference = reference;
-        } else {
-          throw new Error("Referenssitietoa ei löytynyt.");
+        if (!reference || !(reference.meters > 0)) {
+          throw new Error("Referenssimitta puuttuu — palaa ja merkitse mitattu pituus.");
+        }
+        const activeReference = reference;
+
+        // Wait for window/door detection (started at upload).
+        setAnalysingMessage(ANALYSING_MESSAGES.openings);
+        let openingsResult: OpeningsResult = { openings: [], ok: false };
+        if (openingsPromiseRef.current) {
+          openingsResult = await Promise.race([
+            openingsPromiseRef.current,
+            new Promise<OpeningsResult>((resolve) =>
+              setTimeout(
+                () => resolve({ openings: [], ok: false }),
+                OPENINGS_TIMEOUT_MS,
+              ),
+            ),
+          ]);
         }
 
         setAnalysingMessage(ANALYSING_MESSAGES.measure);
+        const photo = await loadImage(imageDataUrl);
         const result = await calculatePolygonMeasurement(
           data.points,
-          [],
+          openingsResult.openings,
           imageDims.w,
           imageDims.h,
           activeReference,
           {
-            useKeystoneCorrection: true,
-            sensorTiltBetaDeg: captureTilt?.cameraTiltDeg ?? null,
-            focalRatio: getStoredFocalRatio(),
+            tiltDeg: captureTilt?.cameraTiltDeg ?? null,
+            f35mm: getStoredF35mm(),
+            previewImage: photo,
           },
         );
 
         const updated = addMeasurement(result.wallAreaM2, {
           imageUrl: imgUrl ?? undefined,
           storagePath: storagePath ?? undefined,
+          grossM2: result.grossAreaM2,
+          openingsM2: result.openingAreaM2,
+          openingCount: result.openingCount,
         });
         setProject(updated);
-
-        // Persist into the project + remember the wall height for next photo.
-        // Always store something when analysis succeeded: prefer a geometry
-        // estimate, but fall back to the reference segment height (user input
-        // on wall 1, or known auto height on wall 2+). Previously we only
-        // stored when the estimate landed in 1–25 m; if it was null or out of
-        // range, the next capture incorrectly returned to ref-intro.
-        const estimatedWh = estimateWallHeightM(
-          data.points,
-          activeReference.pixelsPerMeter,
-        );
-        const refMeters = activeReference.meters;
-        let persistedWh: number | null = null;
-        if (
-          estimatedWh !== null &&
-          Number.isFinite(estimatedWh) &&
-          estimatedWh > 0.3 &&
-          estimatedWh < 80
-        ) {
-          persistedWh = estimatedWh;
-        } else if (Number.isFinite(refMeters) && refMeters > 0) {
-          persistedWh = refMeters;
-        }
-        if (persistedWh !== null) {
-          storeWallHeight(persistedWh);
-          setStoredWallHeightM(persistedWh);
-          wallHeightRef.current = persistedWh;
-        }
+        setLastPreview(result.previewDataUrl ?? null);
+        setLastOpeningsDetected(openingsResult.ok);
 
         // Cache the analysed session in sessionStorage purely for any
         // post-hoc inspection (e.g. opening /result manually). The new
@@ -358,7 +328,6 @@ export default function HomePage() {
           imageHeight: imageDims.h,
           reference: activeReference,
           captureTilt: captureTilt ?? undefined,
-          autoWallHeightM: wh ?? undefined,
           polygon: data,
         };
         try {
@@ -379,12 +348,29 @@ export default function HomePage() {
       uploadedImageUrl,
       uploadedStoragePath,
       imageFile,
+      imageDataUrl,
       imageDims,
       reference,
       captureTilt,
-      storedWallHeightM,
     ],
   );
+
+  /** Perspective-correct segment length for the polygon's edge labels. */
+  const segmentLengthM = useMemo(() => {
+    if (!reference || !(reference.meters > 0) || imageDims.w === 0) return undefined;
+    const plane = buildPlane(imageDims.w, imageDims.h, reference, {
+      tiltDeg: captureTilt?.cameraTiltDeg ?? null,
+      f35mm: getStoredF35mm(),
+    });
+    if (!plane) return undefined;
+    return (a: Point, b: Point) =>
+      segmentLengthOnPlane(plane, a, b, plane.distanceM);
+  }, [reference, imageDims, captureTilt]);
+
+  const handleToggleOpenings = useCallback((ignored: boolean) => {
+    const next = setLastOpeningsIgnored(ignored);
+    if (next) setProject(next);
+  }, []);
 
   // ── 7. Between → next wall (re-open camera) or final ─────────────────────
   const handleNextWall = useCallback(() => {
@@ -428,17 +414,11 @@ export default function HomePage() {
         <CameraCapture
           onCapture={handleCaptured}
           onClose={handleCancelCamera}
-          title={
-            wallCount === 0
-              ? "Seinä 1 — pääty"
-              : `Seinä ${wallIndex}${autoMode ? " — automaattinen" : ""}`
-          }
+          title={`Seinä ${wallIndex}`}
           hint={
             wallCount === 0
-              ? "Aloita päätyseinästä. Vesivaaka vihertää kun puhelin on suorassa."
-              : autoMode
-                ? "Referenssivaihe ohitetaan — rajaa vain nurkat."
-                : "Asetu kohtisuoraan seinään nähden."
+              ? "Seiso seinän keskikohdalla suoraan sen edessä. Koko seinä ja sen alareuna näkyviin."
+              : "Seiso suoraan seinän edessä. Molemmat nurkat ja alareuna näkyviin."
           }
         />
       )}
@@ -489,7 +469,6 @@ export default function HomePage() {
           <InstructionModal
             kind="polygon"
             onContinue={handlePolygonIntroDone}
-            autoMode={autoMode}
           />
         </>
       )}
@@ -501,11 +480,7 @@ export default function HomePage() {
           imageDims={imageDims}
           mlsdMapUrl={mlsdMapUrl}
           reference={reference ?? undefined}
-          autoWallHeightM={
-            reference && reference.pixelsPerMeter > 0
-              ? undefined
-              : (storedWallHeightM ?? undefined)
-          }
+          segmentLengthM={segmentLengthM}
           onPolygonSet={handlePolygonSet}
           onBack={handleBackToCamera}
           onShowHelp={() => setShowHelp(true)}
@@ -516,7 +491,6 @@ export default function HomePage() {
         <InstructionModal
           kind="polygon"
           onContinue={() => setShowHelp(false)}
-          autoMode={autoMode}
         />
       )}
 
@@ -527,7 +501,9 @@ export default function HomePage() {
       {step === "between" && project && lastMeasurement && (
         <BetweenWallsScreen
           project={project}
-          storedWallHeightM={storedWallHeightM}
+          previewDataUrl={lastPreview}
+          openingsDetectionOk={lastOpeningsDetected}
+          onToggleOpenings={handleToggleOpenings}
           onNextWall={handleNextWall}
           onFinish={handleFinish}
         />
@@ -647,7 +623,7 @@ interface PolygonDrawProps {
   imageDims: { w: number; h: number };
   mlsdMapUrl: string | null;
   reference?: ReferenceData;
-  autoWallHeightM?: number;
+  segmentLengthM?: (a: Point, b: Point) => number | null;
   onPolygonSet: (data: PolygonData) => void;
   onBack: () => void;
   onShowHelp: () => void;
@@ -659,7 +635,7 @@ function PolygonDrawScreen({
   imageDims,
   mlsdMapUrl,
   reference,
-  autoWallHeightM,
+  segmentLengthM,
   onPolygonSet,
   onBack,
   onShowHelp,
@@ -704,11 +680,48 @@ function PolygonDrawScreen({
             imageHeight={imageDims.h}
             onPolygonSet={onPolygonSet}
             reference={reference}
-            autoWallHeightM={autoWallHeightM}
+            segmentLengthM={segmentLengthM}
             mlsdMapUrl={mlsdMapUrl ?? undefined}
           />
         )}
       </div>
     </div>
   );
+}
+
+function loadImage(src: string): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
+    if (!src) return resolve(null);
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+/** Run SAM 3 window/door detection on a hosted image. Never rejects. */
+function detectOpenings(imageUrl: string): Promise<OpeningsResult> {
+  return fetch("/api/openings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ imageUrl }),
+  })
+    .then(async (r) => {
+      if (!r.ok) {
+        console.error("[openings]", await r.text().catch(() => r.status));
+        return { openings: [], ok: false };
+      }
+      const j = (await r.json()) as {
+        openings?: OpeningMask[];
+        failedPrompts?: string[];
+      };
+      return {
+        openings: j.openings ?? [],
+        ok: (j.failedPrompts ?? []).length === 0,
+      };
+    })
+    .catch((err) => {
+      console.error("[openings]", err);
+      return { openings: [], ok: false };
+    });
 }

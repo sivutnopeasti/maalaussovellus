@@ -4,7 +4,17 @@
   "devCommand": "npm run dev",
   "installCommand": "npm install",
   "functions": {
-    "app/api/upload/route.ts": { "maxDuration": 60 },
-    "app/api/quote/route.ts": { "maxDuration": 30 }
+    "app/api/upload/route.ts": {
+      "maxDuration": 60
+    },
+    "app/api/quote/route.ts": {
+      "maxDuration": 30
+    },
+    "app/api/openings/route.ts": {
+      "maxDuration": 60
+    },
+    "app/api/lines/route.ts": {
+      "maxDuration": 60
+    }
   }
 }

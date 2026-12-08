@@ -43,3 +43,36 @@ export async function runMlsdLineDetection(
   });
   return result.data as MlsdLineMapOutput;
 }
+
+export interface Sam3Output {
+  masks?: { url: string; width?: number; height?: number }[];
+  scores?: number[];
+  boxes?: number[][];
+  metadata?: { score?: number; box?: number[] }[];
+}
+
+/** Text prompts used to find paintable-area openings on a facade photo. */
+export const OPENING_PROMPTS = ["window", "door", "garage door"] as const;
+
+/**
+ * Segment every instance of one concept (e.g. "window") with SAM 3.
+ * Meta SAM License — commercial use allowed. ~$0.005 per call on fal.ai.
+ */
+export async function runSam3(
+  imageUrl: string,
+  prompt: string,
+): Promise<Sam3Output> {
+  const result = await fal.subscribe("fal-ai/sam-3/image", {
+    input: {
+      image_url: imageUrl,
+      prompt,
+      apply_mask: false,
+      return_multiple_masks: true,
+      max_masks: 32,
+      include_scores: true,
+      include_boxes: true,
+      output_format: "png",
+    },
+  });
+  return result.data as Sam3Output;
+}

@@ -190,8 +190,16 @@ export function clearStoredWallHeight(): void {
 export interface WallMeasurement {
   /** Human-readable label, e.g. "Pääty 1", "Pitkä sivu 1". */
   label: string;
-  /** Net wall area in m² for this single photo. */
+  /** Net wall area in m² for this single photo (gross − openings). */
   areaM2: number;
+  /** Gross area inside the drawn outline (m²). */
+  grossM2?: number;
+  /** Detected openings subtracted (m²). */
+  openingsM2?: number;
+  /** Number of detected openings subtracted. */
+  openingCount?: number;
+  /** True when the user chose not to subtract detected openings. */
+  openingsIgnored?: boolean;
   /** Timestamp. */
   measuredAt: number;
   /** Public Supabase Storage URL for this wall photo. */
@@ -230,6 +238,9 @@ export function addMeasurement(
     label?: string;
     imageUrl?: string;
     storagePath?: string;
+    grossM2?: number;
+    openingsM2?: number;
+    openingCount?: number;
   },
 ): FacadeProject {
   const existing = getProject();
@@ -246,6 +257,13 @@ export function addMeasurement(
         measuredAt: Date.now(),
         ...(opts?.imageUrl ? { imageUrl: opts.imageUrl } : {}),
         ...(opts?.storagePath ? { storagePath: opts.storagePath } : {}),
+        ...(opts?.grossM2 !== undefined ? { grossM2: opts.grossM2 } : {}),
+        ...(opts?.openingsM2 !== undefined
+          ? { openingsM2: opts.openingsM2 }
+          : {}),
+        ...(opts?.openingCount !== undefined
+          ? { openingCount: opts.openingCount }
+          : {}),
       },
     ],
     startedAt: existing?.startedAt ?? Date.now(),
@@ -270,4 +288,65 @@ export function clearProject(): void {
 export function projectTotalM2(project: FacadeProject | null): number {
   if (!project) return 0;
   return project.measurements.reduce((sum, m) => sum + m.areaM2, 0);
+}
+
+/** Toggle whether the detected openings of the LAST wall are subtracted
+ *  (lets the user override a wrong detection). */
+export function setLastOpeningsIgnored(ignored: boolean): FacadeProject | null {
+  const existing = getProject();
+  if (!existing || existing.measurements.length === 0) return existing;
+  const ms = [...existing.measurements];
+  const last = { ...ms[ms.length - 1] };
+  if (last.grossM2 === undefined) return existing;
+  last.openingsIgnored = ignored;
+  last.areaM2 = ignored
+    ? last.grossM2
+    : Math.max(last.grossM2 - (last.openingsM2 ?? 0), 0);
+  ms[ms.length - 1] = last;
+  const next = { ...existing, measurements: ms };
+  try {
+    localStorage.setItem(PROJECT_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+// ─── Tape-measured reference lengths ────────────────────────────────────────
+// The user measures e.g. the long and short side of the house once; the
+// values are offered as one-tap chips for every following wall.
+
+const LENGTHS_KEY = "facadeMeasuredLengths";
+
+export function getMeasuredLengths(): number[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(LENGTHS_KEY);
+    const arr = raw ? (JSON.parse(raw) as unknown) : [];
+    return Array.isArray(arr)
+      ? arr.filter((v): v is number => typeof v === "number" && v > 0)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function rememberMeasuredLength(m: number): void {
+  if (typeof window === "undefined" || !(m > 0)) return;
+  const rounded = Math.round(m * 100) / 100;
+  const next = [rounded, ...getMeasuredLengths().filter((v) => v !== rounded)].slice(0, 4);
+  try {
+    localStorage.setItem(LENGTHS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+}
+
+export function clearMeasuredLengths(): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.removeItem(LENGTHS_KEY);
+  } catch {
+    // ignore
+  }
 }

@@ -16,6 +16,7 @@ import {
 import ReferenceMeasure from "@/components/ReferenceMeasure";
 import PolygonSelect from "@/components/PolygonSelect";
 import type { CaptureTilt, PolygonData, ReferenceData } from "@/lib/types";
+import { cameraPitchDegFromOrientation } from "@/lib/facadeGeometry";
 import {
   calculatePolygonMeasurement,
 } from "@/lib/measure";
@@ -195,8 +196,11 @@ export default function AdminQuotePage() {
           activeState.imageHeight,
           activeState.reference,
           {
-            useKeystoneCorrection: tilt !== null,
-            sensorTiltBetaDeg: tilt?.beta ?? null,
+            // Recompute pitch from raw beta/gamma: older records stored
+            // cameraTiltDeg with the opposite sign.
+            tiltDeg: tilt
+              ? cameraPitchDegFromOrientation(tilt.beta, tilt.gamma ?? 0)
+              : null,
           },
         );
         updateState(activePhoto.id, { area: result.wallAreaM2 });

@@ -4,10 +4,8 @@
  * f35mm = 35 mm–equivalent focal length of the main (1×) camera lens.
  * Source: manufacturer specs pages (Apple, Samsung) and GSMArena.
  *
- * Pixel focal length ratio used in keystone correction:
- *   f_ratio = f35mm / 24
- * (derivation: vertical FOV of 35mm sensor = 24 mm, so
- *   f_px = imageHeight × f35mm / 24)
+ * Pixel focal length used in perspective correction:
+ *   f_px = f35mm × longSide / 34.6   (see facadeGeometry.focalPxFromF35)
  */
 
 export interface PhoneModel {
@@ -17,9 +15,11 @@ export interface PhoneModel {
   f35mm: number;
 }
 
-/** f_ratio = f35mm / 24 — use as focalRatio in calculatePolygonMeasurement */
+/** Pixel focal length as a fraction of the image LONG side.
+ *  35 mm equivalents refer to the diagonal (43.27 mm); a 4:3 phone sensor's
+ *  long side is 34.6 mm-equivalent, so f_px / longSide = f35mm / 34.6. */
 export function focalRatioFromModel(model: PhoneModel): number {
-  return model.f35mm / 24;
+  return model.f35mm / 34.6;
 }
 
 export const PHONE_MODELS: PhoneModel[] = [
@@ -73,8 +73,9 @@ export function storePhoneModel(model: PhoneModel): void {
   }
 }
 
-/** Stored focalRatio, or 1.0 (≈ 24 mm equiv) as a neutral fallback. */
-export function getStoredFocalRatio(): number {
+/** Stored 35 mm–equivalent focal length, or null if no model selected
+ *  (callers then fall back to DEFAULT_F35_MM in facadeGeometry). */
+export function getStoredF35mm(): number | null {
   const model = getStoredPhoneModel();
-  return model ? focalRatioFromModel(model) : 1.0;
+  return model && model.id !== "other" ? model.f35mm : null;
 }

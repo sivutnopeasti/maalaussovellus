@@ -5,11 +5,8 @@ import { Ruler, RotateCcw, Check } from "lucide-react";
 import type { Point, ReferenceData } from "@/lib/types";
 import { useCanvasViewport } from "@/lib/useCanvasViewport";
 import { drawLoupe } from "@/lib/canvasLoupe";
-import {
-  inferOpeningFromInteriorClick,
-  inferOpeningWidthFromMlsd,
-  snapToNearestLine,
-} from "@/lib/lineSnap";
+import { snapToNearestLine } from "@/lib/lineSnap";
+import { getMeasuredLengths, rememberMeasuredLength } from "@/lib/wallHeight";
 import { useMlsdLineMap } from "@/lib/useMlsdLineMap";
 import ZoomControls from "./ZoomControls";
 import MlsdCanvasGate from "./MlsdCanvasGate";
@@ -54,6 +51,10 @@ export default function ReferenceMeasure({
   const [phase, setPhase] = useState<Phase>("point1");
   const [points, setPoints] = useState<Point[]>([]);
   const [meters, setMeters] = useState("");
+  const [savedLengths, setSavedLengths] = useState<number[]>([]);
+  useEffect(() => {
+    setSavedLengths(getMeasuredLengths());
+  }, []);
   const [canvasSize, setCanvasSize] = useState({ w: 0, h: 0 });
   const [scale, setScale] = useState(1);
   const [imgDims, setImgDims] = useState({ w: 0, h: 0 });
@@ -121,10 +122,13 @@ export default function ReferenceMeasure({
   const srcW = imageWidth > 0 ? imageWidth : imgDims.w;
   const srcH = imageHeight > 0 ? imageHeight : imgDims.h;
 
-  /** Snap raw coords to nearest MLSD line; second endpoint is constrained
-   *  to the same row (horizontal) or column (vertical) as the first. */
+  /** Snap raw coords to nearest MLSD line. Endpoints are NOT locked to the
+   *  same row/column any more: the wall's base line is rarely exactly
+   *  horizontal in the photo (slight side angle, roll), and the perspective
+   *  model measures the true segment on the wall plane. */
   const applyRefPoint = useCallback(
-    (raw: Point, which: 0 | 1, anchor?: number): Point => {
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    (raw: Point, _which: 0 | 1, _anchor?: number): Point => {
       const w = imgDims.w;
       const h = imgDims.h;
       if (w <= 0 || h <= 0) return raw;
@@ -140,18 +144,9 @@ export default function ReferenceMeasure({
         if (snapped) p = snapped;
       }
 
-      if (which === 1 && anchor !== undefined) {
-        if (orientation === "horizontal") {
-          // Lock second point to same Y row
-          p = { x: Math.max(0, Math.min(w - 1, p.x)), y: Math.max(0, Math.min(h - 1, anchor)) };
-        } else {
-          // Lock second point to same X column
-          p = { x: Math.max(0, Math.min(w - 1, anchor)), y: Math.max(0, Math.min(h - 1, p.y)) };
-        }
-      }
       return p;
     },
-    [imgDims.h, imgDims.w, srcW, srcH, orientation],
+    [imgDims.h, imgDims.w, srcW, srcH],
   );
 
   // ── Drawing ────────────────────────────────────────────────────────
@@ -421,19 +416,7 @@ export default function ReferenceMeasure({
         setPoints((prev) => {
           if (draggingIdx === null) return prev;
           const next = [...prev];
-          if (draggingIdx === 0) {
-            const p = applyRefPoint({ x, y }, 0);
-            next[0] = p;
-            if (next.length >= 2) {
-              // Keep the non-locked axis of point 1 unchanged
-              next[1] = orientation === "horizontal"
-                ? { x: next[1].x, y: p.y }
-                : { x: p.x, y: next[1].y };
-            }
-          } else {
-            const anchor = orientation === "horizontal" ? next[0].y : next[0].x;
-            next[1] = applyRefPoint({ x, y }, 1, anchor);
-          }
+          next[draggingIdx] = applyRefPoint({ x, y }, draggingIdx === 0 ? 0 : 1);
           return next;
         });
         return;
@@ -548,41 +531,21 @@ export default function ReferenceMeasure({
       if (hitTest(img) !== null) return;
 
       if (phase === "point1") {
-        // MLSD auto-detection only for horizontal orientation
-        if (orientation === "horizontal" && mlsdReady && lineMapRef.current) {
-          const span =
-            inferOpeningFromInteriorClick(img, lineMapRef.current, srcW, srcH) ??
-            inferOpeningWidthFromMlsd(img, lineMapRef.current, srcW, srcH);
-          if (span) {
-            const left = applyRefPoint(span.left, 0);
-            const right = applyRefPoint(span.right, 1, left.y);
-            const dist = Math.hypot(right.x - left.x, right.y - left.y);
-            if (dist >= Math.min(srcW, srcH) * 0.015) {
-              setPoints([left, right]);
-              setPhase("input");
-              return;
-            }
-          }
-        }
         const p = applyRefPoint(img, 0);
         setPoints([p]);
         setPhase("point2");
       } else {
-        setPoints((prev) => {
-          const anchor = orientation === "horizontal" ? prev[0].y : prev[0].x;
-          const p = applyRefPoint(img, 1, anchor);
-          return [prev[0], p];
-        });
+        setPoints((prev) => [prev[0], applyRefPoint(img, 1)]);
         setPhase("input");
       }
     },
-    [phase, viewport, eventToImage, hitTest, applyRefPoint, mlsdReady, srcW, srcH],
+    [phase, viewport, eventToImage, hitTest, applyRefPoint],
   );
 
   // ── Confirm / reset ────────────────────────────────────────────────
 
   const handleConfirm = () => {
-    const m = parseFloat(meters);
+    const m = parseMeters(meters);
     if (!m || m <= 0 || points.length < 2) return;
     const dx = points[1].x - points[0].x;
     const dy = points[1].y - points[0].y;
@@ -597,6 +560,7 @@ export default function ReferenceMeasure({
       pixelDistance: pixelDist,
       angleDeg,
     });
+    rememberMeasuredLength(m);
   };
 
   const reset = () => {
@@ -646,7 +610,7 @@ export default function ReferenceMeasure({
                 : "bg-white text-slate-600 hover:bg-slate-50"
             }`}
           >
-            — Vaaka
+            — Seinän pituus
           </button>
           <button
             onClick={() => switchOrientation("vertical")}
@@ -656,7 +620,7 @@ export default function ReferenceMeasure({
                 : "bg-white text-slate-600 hover:bg-slate-50"
             }`}
           >
-            | Pysty
+            | Korkeus
           </button>
         </div>
 
@@ -664,29 +628,27 @@ export default function ReferenceMeasure({
           <Ruler className="w-4 h-4 text-blue-600 shrink-0" />
           {phase === "point1" && orientation === "horizontal" && (
             <span className="text-blue-700 font-medium">
-              <strong>Napauta oven tai ikkunan sisään</strong> — vaakaviiva syntyy automaattisesti.
-              Jos ei onnistu: kaksi napautusta (alku → loppu).
+              Napauta seinän <strong>alareunan vasen nurkka</strong> (sokkelin yläreuna).
             </span>
           )}
           {phase === "point1" && orientation === "vertical" && (
             <span className="text-blue-700 font-medium">
-              Napauta referenssiviivan <strong>yläpiste</strong> (esim. oven yläreuna).
+              Napauta mitatun pystymitan <strong>yläpää</strong>.
             </span>
           )}
           {phase === "point2" && orientation === "horizontal" && (
             <span className="text-blue-700 font-medium">
-              Aseta <strong>loppupiste</strong> — viiva pysyy vaakasuorana.
+              Napauta <strong>oikea nurkka</strong> samalta korkeudelta.
             </span>
           )}
           {phase === "point2" && orientation === "vertical" && (
             <span className="text-blue-700 font-medium">
-              Aseta <strong>alapiste</strong> — viiva pysyy pystysuorana.
+              Napauta mitatun pystymitan <strong>alapää</strong>.
             </span>
           )}
           {phase === "input" && (
             <span className="text-green-700 font-medium">
-              Syötä {orientation === "horizontal" ? "leveys" : "korkeus"} metreissä
-              {orientation === "horizontal" ? " (esim. ovi 0,9)" : " (esim. ovi 2,1)"}.
+              Syötä <strong>mittanauhalla mitattu</strong> pituus metreissä — älä arvaa.
             </span>
           )}
         </div>
@@ -753,15 +715,29 @@ export default function ReferenceMeasure({
       </div>
 
       {/* Inline meter input — only while collecting the length. */}
+      {phase === "input" && savedLengths.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0 text-xs">
+          <span className="text-slate-500">Aiemmin mitatut:</span>
+          {savedLengths.map((v) => (
+            <button
+              key={v}
+              type="button"
+              onClick={() => setMeters(v.toString().replace(".", ","))}
+              className="px-2.5 py-1 rounded-full bg-blue-50 border border-blue-200 text-blue-800 font-semibold font-mono"
+            >
+              {v.toString().replace(".", ",")} m
+            </button>
+          ))}
+        </div>
+      )}
       {phase === "input" && (
         <div className="flex items-center gap-2 shrink-0">
           <input
-            type="number"
-            min="0.1"
-            step="0.1"
+            type="text"
+            inputMode="decimal"
             value={meters}
             onChange={(e) => setMeters(e.target.value)}
-            placeholder="esim. 0,9"
+            placeholder="esim. 9,85"
             className="flex-1 px-3 py-2.5 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
             autoFocus
             onKeyDown={(e) => e.key === "Enter" && handleConfirm()}
@@ -769,7 +745,7 @@ export default function ReferenceMeasure({
           <span className="text-sm text-slate-600 shrink-0">m</span>
           <button
             onClick={handleConfirm}
-            disabled={!meters || parseFloat(meters) <= 0}
+            disabled={!(parseMeters(meters) > 0)}
             className="flex items-center gap-1 px-4 py-2.5 bg-green-600 text-white rounded-xl hover:bg-green-700 disabled:opacity-40 disabled:cursor-not-allowed text-sm font-semibold shrink-0"
           >
             <Check className="w-4 h-4" />
@@ -780,4 +756,10 @@ export default function ReferenceMeasure({
 
     </div>
   );
+}
+
+/** Accepts both "9,85" and "9.85". Returns NaN for invalid input. */
+function parseMeters(raw: string): number {
+  const v = parseFloat(raw.trim().replace(",", "."));
+  return Number.isFinite(v) ? v : NaN;
 }
